@@ -40,6 +40,16 @@ jobs:
           }
 
           pour lld@22 "lld/22" 994ca3f898623fb2ff997dd964870a16bc99b1180f791a93815a4f93265640e1
+          # Homebrew bottles keep a @@HOMEBREW_PREFIX@@ placeholder that `brew` rewrites on pour;
+          # patch every dependency path by hand so lld-link finds the image's llvm@22 / zstd libs.
+          fix_prefix() {
+            local f="$1" old
+            for old in $(otool -L "$f" 2>/dev/null | awk 'NR>1 {print $1}' | grep '^@@HOMEBREW_PREFIX@@' || true); do
+              install_name_tool -change "$old" "/usr/local${old#@@HOMEBREW_PREFIX@@}" "$f" 2>/dev/null || true
+            done
+            codesign --force -s - "$f" >/dev/null 2>&1 || true
+          }
+          for f in /usr/local/Cellar/lld@22/22.1.8/bin/* /usr/local/Cellar/lld@22/22.1.8/lib/*.dylib; do fix_prefix "$f"; done
           pour unifdef unifdef 20af4f3b948e04fda28c60eb66b3f8b641073d2b4f84ecc54c0df4172961484f
           pour bison bison cadf52c2fd93ef340f01a36a8468b8725f5218ee6c62773b3838b8c01c862c9b
 
