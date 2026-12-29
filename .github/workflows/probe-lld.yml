@@ -1,0 +1,32 @@
+name: probe-lld
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: macos-26-intel
+    steps:
+      - run: |
+          set -uo pipefail
+          tmp=$(mktemp -d)
+          tok=$(curl -fsSL "https://ghcr.io/token?scope=repository:homebrew/core/lld/22:pull&service=ghcr.io" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+          curl -fsSL -H "Authorization: Bearer $tok" "https://ghcr.io/v2/homebrew/core/lld/22/blobs/sha256:994ca3f898623fb2ff997dd964870a16bc99b1180f791a93815a4f93265640e1" -o "$tmp/b.tgz"
+          mkdir -p /usr/local/Cellar/lld@22
+          tar -xzf "$tmp/b.tgz" -C /usr/local/Cellar/lld@22 --strip-components=1 || tar -xzf "$tmp/b.tgz" -C /usr/local/Cellar/lld@22
+          find /usr/local/Cellar/lld@22 -maxdepth 3 | head -20
+          lldbin=$(find /usr/local/Cellar/lld@22 -name lld-link -type f -o -name lld-link -type l | head -1)
+          echo "lld-link at $lldbin"
+          echo "== otool -L =="
+          otool -L "$lldbin" | head -12
+          echo "== otool -l rpaths =="
+          otool -l "$lldbin" | grep -A2 LC_RPATH | head -20
+          echo "== image libs =="
+          ls -la /usr/local/opt/llvm@22/lib/libLLVM*.dylib
+          echo "== symbol in libLLVM.dylib =="
+          nm -gU /usr/local/opt/llvm@22/lib/libLLVM.dylib 2>/dev/null | grep -c "raw_ostream5writeEPKcm"
+          nm -gU /usr/local/opt/llvm@22/lib/libLLVM.dylib 2>/dev/null | grep "raw_ostream" | head -5
+          echo "== try lld-link =="
+          "$lldbin" --version; echo "rc=$?"
+          echo "== try with DYLD_LIBRARY_PATH =="
+          DYLD_LIBRARY_PATH=/usr/local/opt/llvm@22/lib "$lldbin" --version; echo "rc=$?"
+          echo "== other libLLVM on system =="
+          ls -la /usr/local/lib/libLLVM* 2>/dev/null | head
