@@ -2,26 +2,81 @@ name: probe-intel
 on:
   workflow_dispatch:
 jobs:
-  probe:
+  tools:
     runs-on: macos-26-intel
     steps:
-      - name: inspect
+      - name: bootstrap tools without homebrew source builds
         run: |
-          sw_vers; uname -m
-          xcodebuild -version | head -2
-          echo "== which =="
-          for t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw bison flex go llvm-objcopy llvm-nm llvm-as llvm-objdump llvm-rc llvm-lib lld-link ld64.lld lld llvm-ar; do
+          set -euo pipefail
+          LLVM_BIN=/usr/local/opt/llvm@22/bin
+          test -x "$LLVM_BIN/llvm-lib"
+          echo "== image llvm@22 =="
+          ls -d /usr/local/Cellar/llvm@22/* 2>/dev/null || true
+          "$LLVM_BIN/clang" --version | head -1
+          ls /usr/local/Cellar/llvm@22/*/lib/libLLVM*.dylib 2>/dev/null | head -3 || true
+
+          work="$RUNNER_TEMP/toolchain"
+          mkdir -p "$work/bin" "$work/src" /usr/local/opt /usr/local/Cellar
+
+          pour() {  # pour <formula> <ghcr-scope> <sha256>
+            local name="$1" scope="$2" sha="$3" tok tmp root ver
+            tok=$(curl -fsSL "https://ghcr.io/token?scope=repository:homebrew/core/${scope}:pull&service=ghcr.io" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+            tmp=$(mktemp -d)
+            curl -fsSL -H "Authorization: Bearer $tok" "https://ghcr.io/v2/homebrew/core/${scope}/blobs/sha256:${sha}" -o "$tmp/b.tar.gz"
+            tar -xzf "$tmp/b.tar.gz" -C "$tmp"
+            root=$(find "$tmp" -maxdepth 4 -name INSTALL_RECEIPT.json | head -1)
+            if [ -n "$root" ]; then
+              rootdir=$(dirname "$root")
+            else
+              rootdir=$(dirname "$(dirname "$(find "$tmp" -maxdepth 5 -type f -path '*/bin/*' | head -1)")")
+            fi
+            ver=$(basename "$rootdir")
+            mkdir -p "/usr/local/Cellar/$name"
+            rm -rf "/usr/local/Cellar/$name/$ver"
+            mv "$rootdir" "/usr/local/Cellar/$name/$ver"
+            ln -sfn "/usr/local/Cellar/$name/$ver" "/usr/local/opt/$name"
+            echo "poured $name $ver -> /usr/local/Cellar/$name/$ver"
+            rm -rf "$tmp"
+          }
+
+          pour lld@22 "lld/22" 994ca3f898623fb2ff997dd964870a16bc99b1180f791a93815a4f93265640e1
+          pour unifdef unifdef 20af4f3b948e04fda28c60eb66b3f8b641073d2b4f84ecc54c0df4172961484f
+          pour bison bison cadf52c2fd93ef340f01a36a8468b8725f5218ee6c62773b3838b8c01c862c9b
+
+          echo "== lld bin =="
+          ls /usr/local/opt/lld@22/bin
+          echo "== lld-link version =="
+          /usr/local/opt/lld@22/bin/lld-link --version || echo "LLD-LINK FAILED"
+          echo "== bison =="
+          /usr/local/opt/bison/bin/bison --version | head -1
+          echo "== unifdef =="
+          /usr/local/opt/unifdef/bin/unifdef -V 2>&1 | head -1 || true
+
+          echo "== build dtc from source =="
+          curl -fsSL -o "$work/src/dtc.tar.gz" "https://github.com/dgibson/dtc/archive/refs/tags/v1.8.1.tar.gz"
+          tar -xzf "$work/src/dtc.tar.gz" -C "$work/src"
+          make -C "$work/src/dtc-1.8.1" -j4 NO_PYTHON=1 NO_YAML=1 NO_VALGRIND=1 BISON=/usr/local/opt/bison/bin/bison FLEX=/usr/bin/flex dtc fdtget fdtput
+          cp "$work/src/dtc-1.8.1/dtc" "$work/src/dtc-1.8.1/fdtget" "$work/src/dtc-1.8.1/fdtput" "$work/bin/"
+          "$work/bin/dtc" --version
+
+          echo "== ipsw =="
+          curl -fsSL -o "$work/src/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
+          tar -xzf "$work/src/ipsw.tar.gz" -C "$work/src"
+          ipsw_bin=$(find "$work/src" -maxdepth 2 -name ipsw -type f | head -1)
+          cp "$ipsw_bin" "$work/bin/ipsw"
+          chmod +x "$work/bin/ipsw"
+          "$work/bin/ipsw" version 2>&1 | head -2
+
+          echo "== mtools from source =="
+          curl -fsSL -o "$work/src/mtools.tar.gz" "https://ftp.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz"
+          tar -xzf "$work/src/mtools.tar.gz" -C "$work/src"
+          ( cd "$work/src/mtools-4.0.51" && ./configure --prefix="$work" --disable-floppyd >/dev/null && make -j4 >/dev/null && cp mformat mcopy "$work/bin/" )
+          "$work/bin/mformat" -V 2>&1 | head -1 || true
+
+          echo "== verify =="
+          export PATH="$work/bin:/usr/local/opt/lld@22/bin:/usr/local/opt/llvm@22/bin:/usr/local/opt/bison/bin:/usr/local/opt/unifdef/bin:$PATH"
+          for t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef bison lld-link ld64.lld llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             printf '%-18s -> %s\n' "$t" "$(command -v $t || echo MISSING)"
           done
-          echo "== bison version =="
-          bison --version 2>&1 | head -1
-          echo "== /usr/local/opt =="
-          ls /usr/local/opt 2>/dev/null | grep -iE 'llvm|lld|bison|dtc|mtools|flex|gnu' || true
-          echo "== llvm dirs =="
-          for d in /usr/local/opt/llvm*/bin /usr/local/opt/lld*/bin; do [ -d "$d" ] && { echo "$d:"; ls "$d" | grep -E 'lld|llvm-(rc|lib|nm|objcopy|objdump|as)$' | tr '\n' ' '; echo; }; done
-          echo "== brew prefix =="
-          brew --prefix
-          echo "== go =="
-          go version 2>&1 | head -1
-          echo "== node/rust =="
-          which cargo rustc 2>&1 | head -2
+          lld-link --version
+          echo "== done =="
