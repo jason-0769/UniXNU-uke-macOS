@@ -91,23 +91,82 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
-          BREW_PREFIX="$(brew --prefix)"
+          set -euo pipefail
+          # GitHub's Intel macOS runners have no Homebrew bottles for Tahoe any more: `brew install llvm`
+          # would compile LLVM from source for hours. The image already ships keg-only llvm@22 (clang,
+          # llvm-lib, llvm-rc, llvm-nm, llvm-objcopy), so pour the last x86_64 (sonoma) bottles of
+          # lld@22 / unifdef / bison straight from ghcr, and build dtc / mtools / ipsw from source.
+          work="$RUNNER_TEMP/toolchain"
+          mkdir -p "$work/bin" "$work/src" /usr/local/opt /usr/local/Cellar
+          test -x /usr/local/opt/llvm@22/bin/llvm-lib
+
+          pour() {  # pour <formula> <ghcr-scope> <sha256>
+            local name="$1" scope="$2" sha="$3" tok tmp root rootdir ver
+            tok=$(curl -fsSL "https://ghcr.io/token?scope=repository:homebrew/core/${scope}:pull&service=ghcr.io" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+            tmp=$(mktemp -d)
+            curl -fsSL -H "Authorization: Bearer $tok" "https://ghcr.io/v2/homebrew/core/${scope}/blobs/sha256:${sha}" -o "$tmp/b.tar.gz"
+            tar -xzf "$tmp/b.tar.gz" -C "$tmp"
+            root=$(find "$tmp" -maxdepth 4 -name INSTALL_RECEIPT.json | head -1 || true)
+            if [ -n "$root" ]; then
+              rootdir=$(dirname "$root")
+            else
+              rootdir=$(dirname "$(dirname "$(find "$tmp" -maxdepth 5 -type f -path '*/bin/*' | head -1 || true)")")
+            fi
+            ver=$(basename "$rootdir")
+            mkdir -p "/usr/local/Cellar/$name"
+            rm -rf "/usr/local/Cellar/$name/$ver"
+            mv "$rootdir" "/usr/local/Cellar/$name/$ver"
+            ln -sfn "/usr/local/Cellar/$name/$ver" "/usr/local/opt/$name"
+            rm -rf "$tmp"
+            echo "poured $name $ver"
+          }
+
+          # Homebrew bottles carry a @@HOMEBREW_PREFIX@@ placeholder that `brew` rewrites on pour.
+          fix_prefix() {
+            local f="$1" old
+            for old in $(otool -L "$f" 2>/dev/null | awk 'NR>1 {print $1}' | grep '^@@HOMEBREW_PREFIX@@' || true); do
+              install_name_tool -change "$old" "/usr/local${old#@@HOMEBREW_PREFIX@@}" "$f" 2>/dev/null || true
+            done
+            codesign --force -s - "$f" >/dev/null 2>&1 || true
+          }
+
+          pour lld@22 "lld/22" 994ca3f898623fb2ff997dd964870a16bc99b1180f791a93815a4f93265640e1
+          pour unifdef unifdef 20af4f3b948e04fda28c60eb66b3f8b641073d2b4f84ecc54c0df4172961484f
+          pour bison bison cadf52c2fd93ef340f01a36a8468b8725f5218ee6c62773b3838b8c01c862c9b
+          for f in /usr/local/Cellar/lld@22/*/bin/* /usr/local/Cellar/lld@22/*/lib/*.dylib; do fix_prefix "$f"; done
+
+          curl -fsSL -o "$work/src/dtc.tar.gz" "https://github.com/dgibson/dtc/archive/refs/tags/v1.8.1.tar.gz"
+          tar -xzf "$work/src/dtc.tar.gz" -C "$work/src"
+          make -C "$work/src/dtc-1.8.1" -j4 NO_PYTHON=1 NO_YAML=1 NO_VALGRIND=1 BISON=/usr/local/opt/bison/bin/bison FLEX=/usr/bin/flex dtc fdtget fdtput
+          cp "$work/src/dtc-1.8.1/dtc" "$work/src/dtc-1.8.1/fdtget" "$work/src/dtc-1.8.1/fdtput" "$work/bin/"
+
+          curl -fsSL -o "$work/src/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
+          tar -xzf "$work/src/ipsw.tar.gz" -C "$work/src"
+          ipsw_bin=$(find "$work/src" -maxdepth 2 -name ipsw -type f | head -1 || true)
+          cp "$ipsw_bin" "$work/bin/ipsw"
+          chmod +x "$work/bin/ipsw"
+
+          curl -fsSL -o "$work/src/mtools.tar.gz" "https://ftp.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz"
+          tar -xzf "$work/src/mtools.tar.gz" -C "$work/src"
+          ( cd "$work/src/mtools-4.0.51" && ./configure --prefix="$work" --disable-floppyd >/dev/null && make -j4 >/dev/null && cp mformat mcopy "$work/bin/" )
+
           {
-            echo "$BREW_PREFIX/opt/llvm/bin"
-            echo "$BREW_PREFIX/opt/lld/bin"
-            echo "$BREW_PREFIX/opt/bison/bin"
+            echo "$work/bin"
+            echo "/usr/local/opt/llvm@22/bin"
+            echo "/usr/local/opt/lld@22/bin"
+            echo "/usr/local/opt/bison/bin"
+            echo "/usr/local/opt/unifdef/bin"
           } >> "$GITHUB_PATH"
+
           # Fail fast, naming the tool, before forty minutes of build.
+          export PATH="$work/bin:/usr/local/opt/llvm@22/bin:/usr/local/opt/lld@22/bin:/usr/local/opt/bison/bin:/usr/local/opt/unifdef/bin:$PATH"
           ok=1
           for t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea \
-                   compression_tool mformat mcopy ipsw; do
+                   compression_tool mformat mcopy ipsw unifdef bison \
+                   lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
-          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            [ -f "$(brew --prefix)/opt/llvm/bin/$t" ] || [ -f "$(brew --prefix)/opt/lld/bin/$t" ] \
-              || { echo "missing tool: $t"; ok=0; }
-          done
+          lld-link --version || ok=0
           [ "$ok" = 1 ]
 
       # The same fail-fast for the checkouts: a missing sibling used to surface as "soc sm7675: ... is
