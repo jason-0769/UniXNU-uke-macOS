@@ -1,0 +1,27 @@
+name: probe-intel
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    steps:
+      - name: inspect
+        run: |
+          sw_vers; uname -m
+          xcodebuild -version | head -2
+          echo "== which =="
+          for t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw bison flex go llvm-objcopy llvm-nm llvm-as llvm-objdump llvm-rc llvm-lib lld-link ld64.lld lld llvm-ar; do
+            printf '%-18s -> %s\n' "$t" "$(command -v $t || echo MISSING)"
+          done
+          echo "== bison version =="
+          bison --version 2>&1 | head -1
+          echo "== /usr/local/opt =="
+          ls /usr/local/opt 2>/dev/null | grep -iE 'llvm|lld|bison|dtc|mtools|flex|gnu' || true
+          echo "== llvm dirs =="
+          for d in /usr/local/opt/llvm*/bin /usr/local/opt/lld*/bin; do [ -d "$d" ] && { echo "$d:"; ls "$d" | grep -E 'lld|llvm-(rc|lib|nm|objcopy|objdump|as)$' | tr '\n' ' '; echo; }; done
+          echo "== brew prefix =="
+          brew --prefix
+          echo "== go =="
+          go version 2>&1 | head -1
+          echo "== node/rust =="
+          which cargo rustc 2>&1 | head -2
