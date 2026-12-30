@@ -145,6 +145,19 @@ jobs:
               )
               k.write_text(t.replace(anchor, anchor + addition))
               print('patched kernel.py: kits headers staged into build/sheng-gmu before the archives')
+          # dts/uke.dts describes the native 3-tier SM7675 clusters (3x A520 E, 4x A720 M, 1x Cortex-X4 P),
+          # and XNU 12377.121.6 parses 'M' into CLUSTER_TYPE_M, but the unixnu generator still rejects
+          # anything but "E"/"P" (its docs predate the M tier). Accept the third character.
+          d = Path('UniXNU/scripts/unixnu/devicetree.py')
+          if d.is_file():
+              dt = d.read_text()
+              old = "            if kind not in (['E'], ['P']):"
+              if old in dt:
+                  dt = dt.replace(old, "            if kind not in (['E'], ['M'], ['P']):", 1)
+                  dt = dt.replace('unixnu,cluster-type must be "E" or "P"',
+                                  'unixnu,cluster-type must be "E", "M" or "P"', 1)
+                  d.write_text(dt)
+                  print('patched devicetree.py: three-tier cluster types (E/M/P)')
           PY
 
       # The SoC layer. feeds.toml declares it with "local = ../UniXNU-sm7675-common", and resolve_soc()
