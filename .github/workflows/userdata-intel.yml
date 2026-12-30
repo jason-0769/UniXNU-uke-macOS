@@ -1,0 +1,171 @@
+name: userdata-intel
+
+# Builds the userdata root image (macOS OS + SystemOS + App cryptex windows plus the three .vroot
+# block-hash tables the kernel reads from userdata) on the Intel macOS runner, then publishes it as
+# split release assets of this repository so it can be fetched over a fast mirror instead of the
+# ~100 KB/s GitHub API path.
+#
+# The hash tables are not committed: they are the sha256 of every 4096 B block of the decrypted
+# images, regenerated here and checked against the signed 544-byte headers committed under
+# scripts/policies/26C5035r/<NAME>/ (offsets 56..88 image sha256, 88..120 table sha256).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "release tag that receives the image parts"
+        required: false
+        default: "uke-userdata-27.3-1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: userdata-intel
+  cancel-in-progress: false
+
+jobs:
+  userdata:
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    env:
+      SOC_OVERRIDE: ""
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-uke
+
+      - name: Check out UniXNU (macos)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: e5c8d35c32381613e72d37b5dfdc3d65c923b39e
+          path: UniXNU-sm7675-common
+
+      - name: Host tools (ipsw from its x86_64 release tarball)
+        run: |
+          set -euo pipefail
+          df -h /
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP"
+          ipsw_bin=$(find "$RUNNER_TEMP" -maxdepth 2 -name ipsw -type f | head -1)
+          cp "$ipsw_bin" "$RUNNER_TEMP/bin/ipsw"
+          chmod +x "$RUNNER_TEMP/bin/ipsw"
+          rm -f "$RUNNER_TEMP/ipsw.tar.gz"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          ipsw version
+          for t in aea hdiutil python3; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
+          done
+
+      - name: Fetch the three userdata windows
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu ipsw -D ../UniXNU-uke \
+            --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
+            fetch OS 'Cryptex1,SystemOS' 'Cryptex1,AppOS' > /tmp/ud-raw.txt
+          cat /tmp/ud-raw.txt
+          grep -v '^== ' /tmp/ud-raw.txt > /tmp/ud-members.txt
+          echo "--- members ---"; cat /tmp/ud-members.txt
+          [ "$(wc -l < /tmp/ud-members.txt | tr -d ' ')" = "3" ] || { echo "expected 3 member paths"; exit 1; }
+          df -h /
+
+      - name: Decrypt the AEA images, rebuild the .vroot tables and check them against the signed headers
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          NAMES="OS SystemOS App"
+          OUT=""
+          i=1
+          for name in $NAMES; do
+            p=$(sed -n "${i}p" /tmp/ud-members.txt)
+            i=$((i + 1))
+            case "$p" in
+              *.aea)
+                plain=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$p" | tail -1)
+                rm -f "$p"
+                p="$plain"
+                ;;
+            esac
+            test -f "$p"
+            echo "$name image: $p ($(stat -f%z "$p") bytes)"
+            OUT="$OUT $p"
+          done
+          python3 $OUT "$GITHUB_WORKSPACE/UniXNU-uke" <<'PY'
+          import hashlib, json, struct, sys
+          from pathlib import Path
+          names = ('OS', 'SystemOS', 'App')
+          images = sys.argv[1:4]
+          device = Path(sys.argv[4])
+          for name, image in zip(names, images):
+              policy = device / 'scripts/policies/26C5035r' / name
+              record = json.loads((policy / 'verification.json').read_text())
+              header = (policy / 'manifest.header.bin').read_bytes()
+              assert header[:8] == b'VROOT01\0' and len(header) == 544, name
+              size = Path(image).stat().st_size
+              assert size == record['image_bytes'], (name, size, record['image_bytes'])
+              image_hash, table_hash = hashlib.sha256(), hashlib.sha256()
+              out = policy / 'hashes.bin'
+              count = 0
+              with open(image, 'rb') as stream, open(out, 'wb') as table:
+                  while True:
+                      block = stream.read(4096)
+                      if not block:
+                          break
+                      assert len(block) == 4096, (name, count)
+                      image_hash.update(block)
+                      digest = hashlib.sha256(block).digest()
+                      table_hash.update(digest)
+                      table.write(digest)
+                      count += 1
+              assert image_hash.hexdigest() == record['image_sha256'], (name, image_hash.hexdigest())
+              assert count == record['blocks_verified'], (name, count)
+              assert image_hash.digest() == header[56:88], name
+              assert table_hash.digest() == header[88:120], (name, table_hash.hexdigest())
+              print(f'{name}: {count} blocks, image {image_hash.hexdigest()}, table {table_hash.hexdigest()} -> {out} ({out.stat().st_size} B)')
+          PY
+          df -h /
+
+      - name: Build the userdata root image
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          SOC="soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common"
+          ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke --local-module "$SOC"
+          ./unixnu tree -D ../UniXNU-uke --local-module "$SOC"
+          ./unixnu build userdata -D ../UniXNU-uke --local-module "$SOC"
+          IMG=$(find out/uke -name userdata-root.img -type f | head -1)
+          test -f "$IMG"
+          ls -lh "$IMG"
+          cp "$IMG" "$GITHUB_WORKSPACE/userdata-root.img"
+          cp "$(dirname "$IMG")/userdata-root.json" "$GITHUB_WORKSPACE/userdata-root.json"
+          df -h /
+
+      - name: Split and publish as release assets
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 userdata-root.img | tee userdata-root.img.sha256
+          split -b 1800m -d -a 2 userdata-root.img upart-
+          ls -lh upart-*
+          TAG="${{ inputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" upart-* userdata-root.img.sha256 userdata-root.json --clobber
+          else
+            gh release create "$TAG" upart-* userdata-root.img.sha256 userdata-root.json \
+              --title "uke macOS 27.3 userdata root image" \
+              --notes "Split userdata-root.img (see userdata-root.img.sha256) for Xiaomi Pad 7 (uke). Regenerated by .github/workflows/userdata-intel.yml."
+          fi
+          echo "RELEASE_URL=https://github.com/${{ github.repository }}/releases/download/$TAG"
