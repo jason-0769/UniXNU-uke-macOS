@@ -94,6 +94,59 @@ jobs:
           print('patched kernel.py')
           PY
 
+      # Mirrors the device repository's Linux CI workarounds (build-kernel-linux.yml):
+      #   * build-arm-driver.py only adds -I build/sheng-gmu, while ShengGmu.h / ShengGmuVotes.h /
+      #     ShengGmuCommandDb.h are hand-written files of the device package (kits/uke/). The Linux
+      #     workflow copies kits/uke/*.h into build/sheng-gmu and adds -I kits/uke;
+      #   * a newer clang rejects unknown -W options under -Werror, so allow -Wno-unknown-warning-option.
+      - name: Carry the device CI build fixes over (kits/uke headers, warning tolerance)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          targets = ['UniXNU/scripts/build-arm-driver.py',
+                     'UniXNU-uke/scripts/build-native-legacy-display.py',
+                     'UniXNU-uke/scripts/build-macos27-legacy-display.py',
+                     'UniXNU-uke/scripts/build-native-adreno-kits.py',
+                     'UniXNU-uke/scripts/build-adreno740-accelerator.py']
+          for name in targets:
+              p = Path(name)
+              if not p.is_file():
+                  print('skip (absent):', name)
+                  continue
+              s = p.read_text()
+              changed = False
+              if name == 'UniXNU/scripts/build-arm-driver.py' and 'kits/uke' not in s:
+                  anchor = "'-I', str(ROOT / 'kits/sheng')"
+                  if anchor in s:
+                      s = s.replace(anchor, "'-I', str(ROOT / 'kits/uke'), '-I', str(ROOT / 'kits/sheng')", 1)
+                      changed = True
+              if '-Wno-unknown-warning-option' not in s:
+                  anchor = "'-Wno-unused-parameter'"
+                  if anchor in s:
+                      s = s.replace(anchor, anchor + ", '-Wno-unknown-warning-option'", 1)
+                      changed = True
+              if changed:
+                  p.write_text(s)
+                  print('patched:', name)
+          k = Path('UniXNU/scripts/unixnu/kernel.py')
+          t = k.read_text()
+          anchor = "    env = dict(env, PATH=toolchain_path(env.get('PATH')), UNIXNU_DEVICE=str(ctx.device))\n"
+          assert t.count(anchor) == 1, 'build_archives anchor not found'
+          if 'build/sheng-gmu' not in t:
+              addition = (
+                  "    gmu = ctx.tree / 'build/sheng-gmu'\n"
+                  "    gmu.mkdir(parents=True, exist_ok=True)\n"
+                  "    kit = ctx.tree / 'kits' / str(ctx.board.get('board', {}).get('kit', ctx.name))\n"
+                  "    for header in sorted(kit.glob('*.h')) if kit.is_dir() else []:\n"
+                  "        target = gmu / header.name\n"
+                  "        if not target.exists() or target.read_bytes() != header.read_bytes():\n"
+                  "            target.write_bytes(header.read_bytes())\n"
+              )
+              k.write_text(t.replace(anchor, anchor + addition))
+              print('patched kernel.py: kits headers staged into build/sheng-gmu before the archives')
+          PY
+
       # The SoC layer. feeds.toml declares it with "local = ../UniXNU-sm7675-common", and resolve_soc()
       # raises "soc sm7675: ... is not a directory" instead of falling back to the git pin, so the
       # checkout has to sit beside the device repository like the workspace one does. Same commit as the
