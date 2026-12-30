@@ -240,6 +240,22 @@ jobs:
           tar -xzf "$work/src/dtc.tar.gz" -C "$work/src"
           make -C "$work/src/dtc-1.8.1" -j4 NO_PYTHON=1 NO_YAML=1 NO_VALGRIND=1 BISON=/usr/local/opt/bison/bin/bison FLEX=/usr/bin/flex dtc fdtget fdtput
           cp "$work/src/dtc-1.8.1/dtc" "$work/src/dtc-1.8.1/fdtget" "$work/src/dtc-1.8.1/fdtput" "$work/bin/"
+          # fdtget/fdtput link against the shared libfdt (install name "libfdt.dylib.1"), which dyld cannot
+          # resolve once the binaries sit in the toolchain bin: the firmware preflight aborts with
+          # "Library not loaded: libfdt.dylib.1" before the UEFI build starts. Ship the dylib beside them
+          # and rewrite the load commands to @loader_path.
+          find "$work/src/dtc-1.8.1" -maxdepth 3 -name 'libfdt*.dylib*' \( -type f -o -type l \) -print
+          for lib in $(find "$work/src/dtc-1.8.1" -maxdepth 3 -name 'libfdt*.dylib*' \( -type f -o -type l \)); do
+            cp -fL "$lib" "$work/bin/$(basename "$lib")"
+          done
+          for t in fdtget fdtput dtc; do
+            if otool -L "$work/bin/$t" | grep -q 'libfdt\.dylib'; then
+              install_name_tool -change libfdt.dylib.1 @loader_path/libfdt.dylib.1 "$work/bin/$t" || true
+              codesign --force -s - "$work/bin/$t" >/dev/null 2>&1 || true
+            fi
+          done
+          otool -L "$work/bin/fdtget" | grep -i fdt || true
+          ls -la "$work/bin"/libfdt* 2>/dev/null || true
 
           curl -fsSL -o "$work/src/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
           tar -xzf "$work/src/ipsw.tar.gz" -C "$work/src"
@@ -268,6 +284,10 @@ jobs:
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           lld-link --version || ok=0
+          # fdtget/fdtput must load their libfdt here, not eighty minutes later in the firmware preflight.
+          fdtget -V || ok=0
+          fdtput -V || ok=0
+          dtc --version || ok=0
           [ "$ok" = 1 ]
 
       # The same fail-fast for the checkouts: a missing sibling used to surface as "soc sm7675: ... is
