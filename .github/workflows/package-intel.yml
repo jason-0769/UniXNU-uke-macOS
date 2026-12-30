@@ -219,6 +219,9 @@ jobs:
           pour unifdef unifdef 20af4f3b948e04fda28c60eb66b3f8b641073d2b4f84ecc54c0df4172961484f
           pour bison bison cadf52c2fd93ef340f01a36a8468b8725f5218ee6c62773b3838b8c01c862c9b
           for f in /usr/local/Cellar/lld@22/*/bin/* /usr/local/Cellar/lld@22/*/lib/*.dylib; do fix_prefix "$f"; done
+          # The device scripts resolve LLVM as `brew --prefix llvm`; point that at the keg-only llvm@22.
+          ln -sfn /usr/local/opt/llvm@22 /usr/local/opt/llvm
+          /usr/local/opt/llvm/bin/llvm-objcopy --version | head -1
 
           curl -fsSL -o "$work/src/dtc.tar.gz" "https://github.com/dgibson/dtc/archive/refs/tags/v1.8.1.tar.gz"
           tar -xzf "$work/src/dtc.tar.gz" -C "$work/src"
