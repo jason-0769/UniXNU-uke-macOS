@@ -295,6 +295,18 @@ jobs:
           ls -l seed
           echo "fd768b23028d6d30878036f5788cb3c6411f9e0aed42b9486e488b6dc3ef2bff  seed/data.dbr" | shasum -a 256 -c -
 
+      # build-macos27-legacy-display.py needs the Wi-Fi drivers' locked sources: the Ath12kWifi
+      # driver clones ath12k/mac80211/cfg80211 into deps/ (fetch-sources.py, as the Linux workflow
+      # does) and prepare-ath11k.py / build-ath11k-wifi.py compile them; QcomIris downloads the
+      # pinned Linux files of its source-lock.json.
+      - name: Fetch the locked Wi-Fi driver sources (Ath12kWifi, QcomIris)
+        working-directory: device
+        run: |
+          set -euo pipefail
+          python3 drivers/Ath12kWifi/tools/fetch-sources.py
+          python3 drivers/QcomIris/tools/fetch-sources.py
+          ls drivers/Ath12kWifi/deps drivers/QcomIris/deps
+
       - name: package
         working-directory: device
         env:
