@@ -193,6 +193,32 @@ jobs:
           path: uefi-uke
           submodules: recursive
 
+      # uefi-uke's Binaries submodule is Project-Silicium/Device-Binaries, which has no uke entry:
+      # the DXE binaries and RawFiles (SecParti.cfg among them) are proprietary and uke.dsc pulls
+      # them from Binaries/uke, so the EDK II build fails with "Binaries/uke/RawFiles/SecParti.cfg
+      # is not found in packages path" unless they are materialised first. build-uefi.yml does
+      # this from the stock uefi partition; do the same here (cached after the first run).
+      - name: Restore cached uke UEFI DXE binaries
+        id: uefi-bins-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: uefi-uke/Binaries/uke
+          key: uke-uefi-binaries-v1-cn
+
+      - name: Extract uke UEFI DXE binaries from the Xiaomi recovery ROM
+        if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 device/scripts/extract-uefi-binaries.py --rom cn --out uefi-uke/Binaries/uke
+          test -f uefi-uke/Binaries/uke/RawFiles/SecParti.cfg
+
+      - name: Save uke UEFI DXE binaries cache
+        if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: uefi-uke/Binaries/uke
+          key: uke-uefi-binaries-v1-cn
+
       - name: Restore Xiaomi firmware cache (GPU, VPU, touch, Bluetooth, devauth)
         uses: actions/cache/restore@v4
         with:
@@ -314,6 +340,7 @@ jobs:
                       ../uefi-uke/Resources/Configs/uke.toml \
                       ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \
                       ../uefi-uke/Resources/Scripts/mkbootimg.py \
+                      ../uefi-uke/Binaries/uke/RawFiles/SecParti.cfg \
                       dtb/stock-uke.dtb; do
             [ -e "$path" ] || { echo "missing checkout path: $path"; ok=0; }
           done
