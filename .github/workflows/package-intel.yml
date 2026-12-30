@@ -158,6 +158,16 @@ jobs:
                                   'unixnu,cluster-type must be "E", "M" or "P"', 1)
                   d.write_text(dt)
                   print('patched devicetree.py: three-tier cluster types (E/M/P)')
+          # check-uke.py writes build/uke/check.json relative to the build tree, but the firmware
+          # preflight runs before anything creates that directory; make it on demand.
+          cu = Path('UniXNU-uke/scripts/check-uke.py')
+          if cu.is_file():
+              ct = cu.read_text()
+              anchor = "    Path('build/uke/check.json').write_text(json.dumps(result, indent=2) + '\\n')"
+              if anchor in ct and 'mkdir' not in ct:
+                  ct = ct.replace(anchor, "    Path('build/uke').mkdir(parents=True, exist_ok=True)\n" + anchor, 1)
+                  cu.write_text(ct)
+                  print('patched check-uke.py: create build/uke before writing check.json')
           PY
 
       # The SoC layer. feeds.toml declares it with "local = ../UniXNU-sm7675-common", and resolve_soc()
@@ -300,7 +310,8 @@ jobs:
                       ../UniXNU-sm7675-common/soc.toml \
                       ../uefi-uke/Resources/Configs/uke.toml \
                       ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \
-                      ../uefi-uke/Resources/Scripts/mkbootimg.py; do
+                      ../uefi-uke/Resources/Scripts/mkbootimg.py \
+                      dtb/stock-uke.dtb; do
             [ -e "$path" ] || { echo "missing checkout path: $path"; ok=0; }
           done
           [ "$ok" = 1 ]
@@ -346,9 +357,14 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           OS_PROFILE: ${{ inputs.os }}
-          # cmd_release passes no --dtb (board.toml [bootimg] has no dtb key); the boot image step
-          # falls back to this path, the device tree compiled from dts/uke.dts during the build.
-          UNIXNU_DTB: ${{ github.workspace }}/UniXNU/out/uke/macos-27.3-uke/uke-macos/device-tree/hardware.dtb
+          # The stock vendor_boot device tree, checked in at dtb/stock-uke.dtb (sha256 c9ad2882...,
+          # 1,885,941 B, byte-identical to the DTB inside the stock vendor_boot.img). Upstream uses
+          # this same tree for both steps: the firmware preflight (check-uke.py) cross-checks its
+          # /reserved-memory no-map regions against uefi-uke's MemoryMapLib, and cmd_release's pack
+          # step appends it to boot.img, with board.toml [[bootimg.dtb_node]] then patching
+          # /reserved-memory/splash_region and /chosen on top. The hardware tree compiled from
+          # dts/uke.dts into device-tree/hardware.dtb has no /reserved-memory and is for the ADT only.
+          UNIXNU_DTB: ${{ github.workspace }}/device/dtb/stock-uke.dtb
         run: |
           set -euo pipefail
           seed=$(find "$GITHUB_WORKSPACE/seed" -name data.dbr -type f | head -1)
@@ -368,8 +384,8 @@ jobs:
           set -euo pipefail
           WORK=out/uke/macos-27.3-uke/uke-macos
           PAYLOAD="$WORK/payload/payload.img"
-          DTB="$WORK/device-tree/hardware.dtb"
-          test -f "$PAYLOAD" && test -f "$DTB"
+          DTB="$GITHUB_WORKSPACE/device/dtb/stock-uke.dtb"
+          test -f "$PAYLOAD" && test -f "$DTB" && test -f "$WORK/device-tree/hardware.dtb"
           mkdir -p "$GITHUB_WORKSPACE/flash"
           ./unixnu bootimg -D ../UniXNU-uke --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
             --uefi ../uefi-uke --dtb "$DTB" --ramdisk none \
