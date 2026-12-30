@@ -313,6 +313,9 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           OS_PROFILE: ${{ inputs.os }}
+          # cmd_release passes no --dtb (board.toml [bootimg] has no dtb key); the boot image step
+          # falls back to this path, the device tree compiled from dts/uke.dts during the build.
+          UNIXNU_DTB: ${{ github.workspace }}/UniXNU/out/uke/macos-27.3-uke/uke-macos/device-tree/hardware.dtb
         run: |
           set -euo pipefail
           seed=$(find "$GITHUB_WORKSPACE/seed" -name data.dbr -type f | head -1)
@@ -320,6 +323,27 @@ jobs:
           echo "data seed: $seed ($(stat -f%z "$seed") bytes)"
           shasum -a 256 "$seed"
           scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$seed"
+
+      # The release's own boot.img carries the payload as its ramdisk (cmd_release leaves --ramdisk at
+      # its default). A GKI vendor ABL rejects a ramdisk in boot and the board contract puts the
+      # payload in vendor_boot (board.toml [[bootimg.dtb_node]] /chosen linux,initrd-start), so pack
+      # the flashable boot image again with --ramdisk none. vendor_boot is packed on the host from the
+      # stock vendor_boot.img and this payload.img (unixnu vendor_boot --verify-against passes).
+      - name: Pack the flashable boot image (no ramdisk; the payload goes to vendor_boot)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          WORK=out/uke/macos-27.3-uke/uke-macos
+          PAYLOAD="$WORK/payload/payload.img"
+          DTB="$WORK/device-tree/hardware.dtb"
+          test -f "$PAYLOAD" && test -f "$DTB"
+          mkdir -p "$GITHUB_WORKSPACE/flash"
+          ./unixnu bootimg -D ../UniXNU-uke --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
+            --uefi ../uefi-uke --dtb "$DTB" --ramdisk none \
+            -o "$GITHUB_WORKSPACE/flash/boot-uke-16k.img"
+          cp "$PAYLOAD" "$GITHUB_WORKSPACE/flash/payload.img"
+          cp "$WORK/boot/boot.json" "$GITHUB_WORKSPACE/flash/boot-release.json" || true
+          ls -l "$GITHUB_WORKSPACE/flash"
 
       - name: images
         uses: actions/upload-artifact@v4
@@ -329,6 +353,8 @@ jobs:
           if-no-files-found: error
           path: |
             UniXNU/out/uke/*/*/boot/boot.img
+            flash/boot-uke-16k.img
+            flash/*.json
             UniXNU/out/uke/*/*/payload/payload.img
             UniXNU/out/uke/*/*/kernel/kernel.macho
             UniXNU/out/uke/*/*/package.manifest.json
