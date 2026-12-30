@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: package-intel-${{ github.ref }}
@@ -37,100 +38,8 @@ jobs:
       checkout_path: device
       cache_key: v3-cn
 
-  # The pinned UniXNU refuses to build the payload without a Data seed, because uke-macos_defconfig has
-  # CONFIG_XNU_OWNER_DATA_MOUNT=y (and OWNER_BOOT_MANIFEST=y). build-data-seed.yml does this on the
-  # arm64 pool that never schedules; this is the same recipe on macos-26-intel, with the ipsw CLI taken
-  # from its release tarball (Homebrew pours nothing for Intel Tahoe any more).
-  data-seed:
-    runs-on: macos-26-intel
-    timeout-minutes: 90
-    steps:
-      - name: Check out the device repository
-        uses: actions/checkout@v4
-        with:
-          path: UniXNU-uke
-
-      - name: Check out UniXNU (same pin as the package job)
-        uses: actions/checkout@v4
-        with:
-          repository: TongHuaQWQ/UniXNU
-          ref: 1b9e53a2e38b80a716c920d438b28b8d55bfe2cc
-          path: UniXNU
-          submodules: recursive
-
-      - name: Check out the SM7675 SoC layer
-        uses: actions/checkout@v4
-        with:
-          repository: Allenwdk/UniXNU-sm7675-common
-          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
-          path: UniXNU-sm7675-common
-
-      - name: Host tools (ipsw from its x86_64 release tarball)
-        run: |
-          set -euo pipefail
-          df -h /
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -o "$RUNNER_TEMP/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
-          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP"
-          ipsw_bin=$(find "$RUNNER_TEMP" -maxdepth 2 -name ipsw -type f | head -1)
-          cp "$ipsw_bin" "$RUNNER_TEMP/bin/ipsw"
-          chmod +x "$RUNNER_TEMP/bin/ipsw"
-          rm -f "$RUNNER_TEMP/ipsw.tar.gz"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          ipsw version
-          for t in aea hdiutil diskutil ditto compression_tool python3; do
-            command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
-          done
-
-      - name: Fetch the macOS 27.3 OS member
-        working-directory: UniXNU
-        run: |
-          set -euo pipefail
-          # This job never runs `unixnu fetch`, so the SoC cache is empty and resolve_soc() would abort;
-          # feed it the sibling checkout the package job also uses.
-          ./unixnu ipsw -D ../UniXNU-uke \
-            --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
-            fetch OS | tee /tmp/os-member.txt
-          df -h /
-
-      - name: Build the 192 GiB macOS Data seed
-        working-directory: UniXNU
-        run: |
-          set -euo pipefail
-          OS=$(tail -1 /tmp/os-member.txt)
-          case "$OS" in
-            *.aea)
-              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
-              rm -f "$OS"
-              OS="$PLAIN"
-              ;;
-          esac
-          test -f "$OS"
-          echo "OS image: $OS"
-          df -h /
-          # Sync official UniXNU/UniXNU scripts/seed-data-grow.py (adds wait_for_container 30s retry on macos-26).
-          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
-          mkdir -p build/macos-data-seed
-          sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
-            --gib 192 \
-            --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551
-          ls -lh build/macos-data-seed/data.dbr
-          shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
-          df -h /
-
-      - name: Upload the macOS Data seed
-        uses: actions/upload-artifact@v4
-        with:
-          name: data-seed
-          path: |
-            UniXNU/build/macos-data-seed/data.dbr
-            UniXNU/build/macos-data-seed/data.dbr.sha256
-          if-no-files-found: error
-          retention-days: 14
-
   package:
-    needs: [prepare-firmware, data-seed]
+    needs: prepare-firmware
     runs-on: macos-26-intel
     timeout-minutes: 360
     env:
@@ -286,11 +195,19 @@ jobs:
             exit 1
           fi
 
-      - name: Download the macOS Data seed
-        uses: actions/download-artifact@v4
-        with:
-          name: data-seed
-          path: seed
+      # Built once by the data-seed job of run 52648684906 (artifact 18195363978, sha256
+      # fd768b23028d6d30878036f5788cb3c6411f9e0aed42b9486e488b6dc3ef2bff, 23388320 B); rebuilding it
+      # every attempt costs 3-12 minutes on the Intel pool for an identical file.
+      - name: Download the prebuilt macOS Data seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p seed
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18195363978/zip" > seed.zip
+          unzip -q -o seed.zip -d seed
+          ls -l seed
+          echo "fd768b23028d6d30878036f5788cb3c6411f9e0aed42b9486e488b6dc3ef2bff  seed/data.dbr" | shasum -a 256 -c -
 
       - name: package
         working-directory: device
