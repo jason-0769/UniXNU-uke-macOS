@@ -1,0 +1,100 @@
+name: firmware-smoke
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: firmware-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  firmware-smoke:
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+    - name: Check out the device repository
+      uses: actions/checkout@v4
+      with:
+        path: device
+        submodules: recursive
+    - name: Check out UniXNU
+      uses: actions/checkout@v4
+      with:
+        repository: TongHuaQWQ/UniXNU
+        ref: macos
+        path: UniXNU
+        submodules: recursive
+    - name: Carry the device CI build fixes over (kits/uke headers, warning tolerance)
+      run: "python3 - <<'PY'\nfrom pathlib import Path\nimport shutil\ntargets = ['UniXNU/scripts/build-arm-driver.py',\n           'UniXNU-uke/scripts/build-native-legacy-display.py',\n           'UniXNU-uke/scripts/build-macos27-legacy-display.py',\n           'UniXNU-uke/scripts/build-native-adreno-kits.py',\n           'UniXNU-uke/scripts/build-adreno740-accelerator.py']\nfor name in targets:\n    p = Path(name)\n    if not p.is_file():\n        print('skip (absent):', name)\n        continue\n    s = p.read_text()\n    changed = False\n    if name == 'UniXNU/scripts/build-arm-driver.py' and 'kits/uke' not in s:\n        anchor = \"'-I', str(ROOT / 'kits/sheng')\"\n        if anchor in s:\n            s = s.replace(anchor, \"'-I', str(ROOT / 'kits/uke'), '-I', str(ROOT / 'kits/sheng')\", 1)\n            changed = True\n    if '-Wno-unknown-warning-option' not in s:\n        anchor = \"'-Wno-unused-parameter'\"\n        if anchor in s:\n            s = s.replace(anchor, anchor + \", '-Wno-unknown-warning-option'\"\
+        , 1)\n            changed = True\n    if changed:\n        p.write_text(s)\n        print('patched:', name)\nk = Path('UniXNU/scripts/unixnu/kernel.py')\nt = k.read_text()\nanchor = \"    env = dict(env, PATH=toolchain_path(env.get('PATH')), UNIXNU_DEVICE=str(ctx.device))\\n\"\nassert t.count(anchor) == 1, 'build_archives anchor not found'\nif 'build/sheng-gmu' not in t:\n    addition = (\n        \"    gmu = ctx.tree / 'build/sheng-gmu'\\n\"\n        \"    gmu.mkdir(parents=True, exist_ok=True)\\n\"\n        \"    kit = ctx.tree / 'kits' / str(ctx.board.get('board', {}).get('kit', ctx.name))\\n\"\n        \"    for header in sorted(kit.glob('*.h')) if kit.is_dir() else []:\\n\"\n        \"        target = gmu / header.name\\n\"\n        \"        if not target.exists() or target.read_bytes() != header.read_bytes():\\n\"\n        \"            target.write_bytes(header.read_bytes())\\n\"\n    )\n    k.write_text(t.replace(anchor, anchor + addition))\n    print('patched kernel.py:\
+        \ kits headers staged into build/sheng-gmu before the archives')\n# dts/uke.dts describes the native 3-tier SM7675 clusters (3x A520 E, 4x A720 M, 1x Cortex-X4 P),\n# and XNU 12377.121.6 parses 'M' into CLUSTER_TYPE_M, but the unixnu generator still rejects\n# anything but \"E\"/\"P\" (its docs predate the M tier). Accept the third character.\nd = Path('UniXNU/scripts/unixnu/devicetree.py')\nif d.is_file():\n    dt = d.read_text()\n    old = \"            if kind not in (['E'], ['P']):\"\n    if old in dt:\n        dt = dt.replace(old, \"            if kind not in (['E'], ['M'], ['P']):\", 1)\n        dt = dt.replace('unixnu,cluster-type must be \"E\" or \"P\"',\n                        'unixnu,cluster-type must be \"E\", \"M\" or \"P\"', 1)\n        d.write_text(dt)\n        print('patched devicetree.py: three-tier cluster types (E/M/P)')\n# check-uke.py writes build/uke/check.json relative to the build tree, but the firmware\n# preflight runs before anything creates that directory;\
+        \ make it on demand. The script is\n# copied into the tree from the device checkout (path \"device\" here, UniXNU-uke upstream),\n# so patch both spellings.\nfor cu in (Path('device/scripts/check-uke.py'), Path('UniXNU-uke/scripts/check-uke.py')):\n    if not cu.is_file():\n        continue\n    ct = cu.read_text()\n    anchor = \"    Path('build/uke/check.json').write_text(json.dumps(result, indent=2) + '\\\\n')\"\n    if anchor in ct and 'mkdir' not in ct:\n        ct = ct.replace(anchor, \"    Path('build/uke').mkdir(parents=True, exist_ok=True)\\n\" + anchor, 1)\n        cu.write_text(ct)\n        print(f'patched {cu}: create build/uke before writing check.json')\nPY\n"
+    - name: Check out the SM7675 SoC layer
+      uses: actions/checkout@v4
+      with:
+        repository: Allenwdk/UniXNU-sm7675-common
+        ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+        path: UniXNU-sm7675-common
+    - name: Check out the device firmware
+      uses: actions/checkout@v4
+      with:
+        repository: Allenwdk/uefi-uke
+        path: uefi-uke
+        submodules: recursive
+    - name: Restore cached uke UEFI DXE binaries
+      id: uefi-bins-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: uefi-uke/Binaries/uke
+        key: uke-uefi-binaries-v1-cn
+    - name: Extract uke UEFI DXE binaries from the Xiaomi recovery ROM
+      if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
+      run: 'set -euo pipefail
+
+        python3 device/scripts/extract-uefi-binaries.py --rom cn --out uefi-uke/Binaries/uke
+
+        test -f uefi-uke/Binaries/uke/RawFiles/SecParti.cfg
+
+        '
+    - name: Save uke UEFI DXE binaries cache
+      if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: uefi-uke/Binaries/uke
+        key: uke-uefi-binaries-v1-cn
+    - name: Restore Xiaomi firmware cache (GPU, VPU, touch, Bluetooth, devauth)
+      uses: actions/cache/restore@v4
+      with:
+        path: device/.cache/firmware
+        key: uke-xiaomi-firmware-device-v3-cn
+        restore-keys: uke-xiaomi-firmware-device-
+    - name: tools
+      run: "set -euo pipefail\n# GitHub's Intel macOS runners have no Homebrew bottles for Tahoe any more: `brew install llvm`\n# would compile LLVM from source for hours. The image already ships keg-only llvm@22 (clang,\n# llvm-lib, llvm-rc, llvm-nm, llvm-objcopy), so pour the last x86_64 (sonoma) bottles of\n# lld@22 / unifdef / bison straight from ghcr, and build dtc / mtools / ipsw from source.\nwork=\"$RUNNER_TEMP/toolchain\"\nmkdir -p \"$work/bin\" \"$work/src\" /usr/local/opt /usr/local/Cellar\ntest -x /usr/local/opt/llvm@22/bin/llvm-lib\n\npour() {  # pour <formula> <ghcr-scope> <sha256>\n  local name=\"$1\" scope=\"$2\" sha=\"$3\" tok tmp root rootdir ver\n  tok=$(curl -fsSL \"https://ghcr.io/token?scope=repository:homebrew/core/${scope}:pull&service=ghcr.io\" | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"token\"])')\n  tmp=$(mktemp -d)\n  curl -fsSL -H \"Authorization: Bearer $tok\" \"https://ghcr.io/v2/homebrew/core/${scope}/blobs/sha256:${sha}\" -o \"$tmp/b.tar.gz\"\
+        \n  tar -xzf \"$tmp/b.tar.gz\" -C \"$tmp\"\n  root=$(find \"$tmp\" -maxdepth 4 -name INSTALL_RECEIPT.json | head -1 || true)\n  if [ -n \"$root\" ]; then\n    rootdir=$(dirname \"$root\")\n  else\n    rootdir=$(dirname \"$(dirname \"$(find \"$tmp\" -maxdepth 5 -type f -path '*/bin/*' | head -1 || true)\")\")\n  fi\n  ver=$(basename \"$rootdir\")\n  mkdir -p \"/usr/local/Cellar/$name\"\n  rm -rf \"/usr/local/Cellar/$name/$ver\"\n  mv \"$rootdir\" \"/usr/local/Cellar/$name/$ver\"\n  ln -sfn \"/usr/local/Cellar/$name/$ver\" \"/usr/local/opt/$name\"\n  rm -rf \"$tmp\"\n  echo \"poured $name $ver\"\n}\n\n# Homebrew bottles carry a @@HOMEBREW_PREFIX@@ placeholder that `brew` rewrites on pour.\nfix_prefix() {\n  local f=\"$1\" old\n  for old in $(otool -L \"$f\" 2>/dev/null | awk 'NR>1 {print $1}' | grep '^@@HOMEBREW_PREFIX@@' || true); do\n    install_name_tool -change \"$old\" \"/usr/local${old#@@HOMEBREW_PREFIX@@}\" \"$f\" 2>/dev/null || true\n  done\n  codesign --force -s - \"$f\" >/dev/null\
+        \ 2>&1 || true\n}\n\npour lld@22 \"lld/22\" 994ca3f898623fb2ff997dd964870a16bc99b1180f791a93815a4f93265640e1\npour unifdef unifdef 20af4f3b948e04fda28c60eb66b3f8b641073d2b4f84ecc54c0df4172961484f\npour bison bison cadf52c2fd93ef340f01a36a8468b8725f5218ee6c62773b3838b8c01c862c9b\nfor f in /usr/local/Cellar/lld@22/*/bin/* /usr/local/Cellar/lld@22/*/lib/*.dylib; do fix_prefix \"$f\"; done\n# The device scripts resolve LLVM as `brew --prefix llvm`; point that at the keg-only llvm@22.\nln -sfn /usr/local/opt/llvm@22 /usr/local/opt/llvm\n/usr/local/opt/llvm/bin/llvm-objcopy --version | head -1\n\ncurl -fsSL -o \"$work/src/dtc.tar.gz\" \"https://github.com/dgibson/dtc/archive/refs/tags/v1.8.1.tar.gz\"\ntar -xzf \"$work/src/dtc.tar.gz\" -C \"$work/src\"\nmake -C \"$work/src/dtc-1.8.1\" -j4 NO_PYTHON=1 NO_YAML=1 NO_VALGRIND=1 BISON=/usr/local/opt/bison/bin/bison FLEX=/usr/bin/flex dtc fdtget fdtput\ncp \"$work/src/dtc-1.8.1/dtc\" \"$work/src/dtc-1.8.1/fdtget\" \"$work/src/dtc-1.8.1/fdtput\"\
+        \ \"$work/bin/\"\n# fdtget/fdtput link against the shared libfdt (install name \"libfdt.dylib.1\"), which dyld cannot\n# resolve once the binaries sit in the toolchain bin: the firmware preflight aborts with\n# \"Library not loaded: libfdt.dylib.1\" before the UEFI build starts. Ship the dylib beside them\n# and rewrite the load commands to @loader_path.\nfind \"$work/src/dtc-1.8.1\" -maxdepth 3 -name 'libfdt*.dylib*' \\( -type f -o -type l \\) -print\nfor lib in $(find \"$work/src/dtc-1.8.1\" -maxdepth 3 -name 'libfdt*.dylib*' \\( -type f -o -type l \\)); do\n  cp -fL \"$lib\" \"$work/bin/$(basename \"$lib\")\"\ndone\nfor t in fdtget fdtput dtc; do\n  if otool -L \"$work/bin/$t\" | grep -q 'libfdt\\.dylib'; then\n    install_name_tool -change libfdt.dylib.1 @loader_path/libfdt.dylib.1 \"$work/bin/$t\" || true\n    codesign --force -s - \"$work/bin/$t\" >/dev/null 2>&1 || true\n  fi\ndone\notool -L \"$work/bin/fdtget\" | grep -i fdt || true\nls -la \"$work/bin\"/libfdt* 2>/dev/null\
+        \ || true\n\ncurl -fsSL -o \"$work/src/ipsw.tar.gz\" \"https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz\"\ntar -xzf \"$work/src/ipsw.tar.gz\" -C \"$work/src\"\nipsw_bin=$(find \"$work/src\" -maxdepth 2 -name ipsw -type f | head -1 || true)\ncp \"$ipsw_bin\" \"$work/bin/ipsw\"\nchmod +x \"$work/bin/ipsw\"\n\ncurl -fsSL -o \"$work/src/mtools.tar.gz\" \"https://ftp.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz\"\ntar -xzf \"$work/src/mtools.tar.gz\" -C \"$work/src\"\n( cd \"$work/src/mtools-4.0.51\" && ./configure --prefix=\"$work\" --disable-floppyd >/dev/null && make -j4 >/dev/null && cp mformat mcopy \"$work/bin/\" )\n\n{\n  echo \"$work/bin\"\n  echo \"/usr/local/opt/llvm@22/bin\"\n  echo \"/usr/local/opt/lld@22/bin\"\n  echo \"/usr/local/opt/bison/bin\"\n  echo \"/usr/local/opt/unifdef/bin\"\n} >> \"$GITHUB_PATH\"\n\n# Fail fast, naming the tool, before forty minutes of build.\nexport PATH=\"$work/bin:/usr/local/opt/llvm@22/bin:/usr/local/opt/lld@22/bin:/usr/local/opt/bison/bin:/usr/local/opt/unifdef/bin:$PATH\"\
+        \nok=1\nfor t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea \\\n         compression_tool mformat mcopy ipsw unifdef bison \\\n         lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do\n  command -v \"$t\" >/dev/null || { echo \"missing tool: $t\"; ok=0; }\ndone\nlld-link --version || ok=0\n# fdtget/fdtput must load their libfdt here, not eighty minutes later in the firmware preflight.\nfdtget -V || ok=0\nfdtput -V || ok=0\ndtc --version || ok=0\n[ \"$ok\" = 1 ]\n"
+    - name: layout
+      working-directory: device
+      run: "ok=1\nfor path in ../UniXNU/unixnu ../UniXNU/scripts/unixnu/cli.py \\\n            ../UniXNU-sm7675-common/soc.toml \\\n            ../uefi-uke/Resources/Configs/uke.toml \\\n            ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \\\n            ../uefi-uke/Resources/Scripts/mkbootimg.py \\\n            ../uefi-uke/Binaries/uke/RawFiles/SecParti.cfg \\\n            dtb/stock-uke.dtb; do\n  [ -e \"$path\" ] || { echo \"missing checkout path: $path\"; ok=0; }\ndone\n[ \"$ok\" = 1 ]\n"
+    - name: Build only the EDK II firmware stage (no kernel pass)
+      working-directory: UniXNU
+      env:
+        UNIXNU_DTB: ${{ github.workspace }}/device/dtb/stock-uke.dtb
+      run: 'set -euo pipefail
+
+        args=(-D ../device --os macos-27.3-uke --uefi ../uefi-uke --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common")
+
+        ./unixnu defconfig uke-macos_defconfig "${args[@]}"
+
+        ./unixnu build package firmware "${args[@]}"
+
+        test -f ../uefi-uke/Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+
+        ls -la ../uefi-uke/Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+
+        '
