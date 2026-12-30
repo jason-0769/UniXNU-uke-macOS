@@ -433,7 +433,7 @@ jobs:
           DTB="$GITHUB_WORKSPACE/device/dtb/stock-uke.dtb"
           test -f "$PAYLOAD" && test -f "$DTB" && test -f "$WORK/device-tree/hardware.dtb"
           mkdir -p "$GITHUB_WORKSPACE/flash"
-          ./unixnu bootimg -D ../UniXNU-uke --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
+          ./unixnu bootimg -D ../device --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
             --uefi ../uefi-uke --dtb "$DTB" --ramdisk none \
             -o "$GITHUB_WORKSPACE/flash/boot-uke-16k.img"
           cp "$PAYLOAD" "$GITHUB_WORKSPACE/flash/payload.img"
