@@ -403,6 +403,22 @@ jobs:
           shasum -a 256 "$seed"
           scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$seed"
 
+      # A failure in the last miles of the chain (EDK II firmware, boot image, manifest verify)
+      # used to throw away the 65-minute kernel build too. Archive the expensive intermediates
+      # unconditionally so a later assembly-only run can resume from them instead of rebuilding.
+      - name: Archive the kernel, payload and firmware volume early
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pre-pack-${{ inputs.os }}
+          retention-days: 1
+          if-no-files-found: ignore
+          path: |
+            UniXNU/out/uke/*/*/kernel/kernel.macho
+            UniXNU/out/uke/*/*/payload/payload.img
+            UniXNU/out/uke/*/*/package.manifest.json
+            uefi-uke/Build/ukePkg/*_CLANGPDB/FV/SILICIUM_UEFI.fd
+
       # The release's own boot.img carries the payload as its ramdisk (cmd_release leaves --ramdisk at
       # its default). A GKI vendor ABL rejects a ramdisk in boot and the board contract puts the
       # payload in vendor_boot (board.toml [[bootimg.dtb_node]] /chosen linux,initrd-start), so pack
