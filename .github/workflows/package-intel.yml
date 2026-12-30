@@ -87,7 +87,11 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
+          # This job never runs `unixnu fetch`, so the SoC cache is empty and resolve_soc() would abort;
+          # feed it the sibling checkout the package job also uses.
+          ./unixnu ipsw -D ../UniXNU-uke \
+            --local-module "soc:sm7675=$GITHUB_WORKSPACE/UniXNU-sm7675-common" \
+            fetch OS | tee /tmp/os-member.txt
           df -h /
 
       - name: Build the 192 GiB macOS Data seed
