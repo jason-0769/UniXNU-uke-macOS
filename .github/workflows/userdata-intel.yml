@@ -69,6 +69,25 @@ jobs:
             command -v "$t" >/dev/null || { echo "missing tool: $t"; exit 1; }
           done
 
+      # Apple's CDN occasionally cuts a range response short (http.client.IncompleteRead); the reader
+      # only retried OSError/URLError. Retry any failure of a range block, with a few more attempts.
+      - name: Make the IPSW range reader retry truncated responses
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/unixnu/ipsw.py')
+          s = p.read_text()
+          old = "                except (OSError, urllib.error.URLError):\n"
+          assert s.count(old) == 1, 'range reader retry anchor not found'
+          s = s.replace(old, "                except Exception:\n")
+          old2 = "    def __init__(self, url, block=CHUNK, retries=4):\n"
+          assert s.count(old2) == 1, 'range reader init anchor not found'
+          s = s.replace(old2, "    def __init__(self, url, block=CHUNK, retries=6):\n")
+          p.write_text(s)
+          print('patched ipsw.py: truncated range responses are retried')
+          PY
+
       - name: Fetch the three userdata windows
         working-directory: UniXNU
         run: |
