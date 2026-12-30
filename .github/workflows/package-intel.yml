@@ -64,6 +64,36 @@ jobs:
           path: UniXNU
           submodules: recursive
 
+      # An LTO XNU build never writes link.filelist: under PRE_LTO=1 the pinned XNU Makefile writes
+      # ltolink.filelist / nonltolink.filelist instead, while the archive builders read link.filelist
+      # for the kernel's own defined symbols (scripts/xnu_symbols.py: kernel_names). The device
+      # repository's Linux workflow synthesises it from the bootstrap pass; do the same here.
+      - name: Synthesise link.filelist after the LTO bootstrap pass
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('scripts/unixnu/kernel.py')
+          text = path.read_text()
+          anchor = (
+              "            log('kernel: bootstrap pass stopped at the link (expected without archives); the archive '\n"
+              "                'step decides whether the compile records exist')\n"
+          )
+          assert text.count(anchor) == 1, 'bootstrap anchor not found in kernel.py'
+          addition = '''
+              obj = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
+              if not (obj / 'link.filelist').is_file() and (obj / 'justlto.o').exists():
+                  entries = [str(obj / 'justlto.o')]
+                  non = obj / 'nonltolink.filelist'
+                  if non.is_file():
+                      entries += [line.strip() for line in non.read_text().splitlines() if line.strip()]
+                  (obj / 'link.filelist').write_text('\\n'.join(entries) + '\\n')
+                  log('kernel: link.filelist written from the LTO bootstrap pass')
+          '''
+          path.write_text(text.replace(anchor, anchor + addition))
+          print('patched kernel.py')
+          PY
+
       # The SoC layer. feeds.toml declares it with "local = ../UniXNU-sm7675-common", and resolve_soc()
       # raises "soc sm7675: ... is not a directory" instead of falling back to the git pin, so the
       # checkout has to sit beside the device repository like the workspace one does. Same commit as the
