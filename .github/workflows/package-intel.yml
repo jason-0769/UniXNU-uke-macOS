@@ -159,15 +159,18 @@ jobs:
                   d.write_text(dt)
                   print('patched devicetree.py: three-tier cluster types (E/M/P)')
           # check-uke.py writes build/uke/check.json relative to the build tree, but the firmware
-          # preflight runs before anything creates that directory; make it on demand.
-          cu = Path('UniXNU-uke/scripts/check-uke.py')
-          if cu.is_file():
+          # preflight runs before anything creates that directory; make it on demand. The script is
+          # copied into the tree from the device checkout (path "device" here, UniXNU-uke upstream),
+          # so patch both spellings.
+          for cu in (Path('device/scripts/check-uke.py'), Path('UniXNU-uke/scripts/check-uke.py')):
+              if not cu.is_file():
+                  continue
               ct = cu.read_text()
               anchor = "    Path('build/uke/check.json').write_text(json.dumps(result, indent=2) + '\\n')"
               if anchor in ct and 'mkdir' not in ct:
                   ct = ct.replace(anchor, "    Path('build/uke').mkdir(parents=True, exist_ok=True)\n" + anchor, 1)
                   cu.write_text(ct)
-                  print('patched check-uke.py: create build/uke before writing check.json')
+                  print(f'patched {cu}: create build/uke before writing check.json')
           PY
 
       # The SoC layer. feeds.toml declares it with "local = ../UniXNU-sm7675-common", and resolve_soc()
