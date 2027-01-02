@@ -18,6 +18,10 @@ on:
         description: "CONFIG_XNU_OWNER_DATA_VOLUME_UUID"
         required: false
         default: "BB2462E2-040E-4F82-9C69-CACB7A872551"
+      seed_user:
+        description: "local admin created in the seed as NAME:PASSWORD"
+        required: false
+        default: "uke:uke"
 
 permissions:
   contents: read
@@ -86,14 +90,17 @@ jobs:
           mkdir -p build/macos-data-seed
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib "${{ inputs.data_gib || '192' }}" \
-            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}"
+            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}" \
+            --skip-setup \
+            --user "${{ inputs.seed_user || 'uke:uke' }}" \
+            --auto-login
           ls -lh build/macos-data-seed/data.dbr
           shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
 
       - name: Upload the macOS Data seed
         uses: actions/upload-artifact@v4
         with:
-          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g-ss
           path: |
             UniXNU/build/macos-data-seed/data.dbr
             UniXNU/build/macos-data-seed/data.dbr.sha256
